@@ -1,0 +1,5 @@
+.env
+*.db
+*.db-*
+service_account.json
+__pycache__/
