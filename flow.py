@@ -13,7 +13,12 @@ import booking
 import config
 import db
 import sheets
+import telegram
 import whatsapp
+
+
+def _sender(phone):
+    return telegram if phone.startswith('tg:') else whatsapp
 
 log = logging.getLogger("flow")
 
@@ -104,10 +109,10 @@ def ask(phone, step, data, note=""):
         with db.tx() as c:
             hotels = booking.get_hotels(c)
         rows = [{"id": f"h:{h['id']}", "title": h["name"]} for h in hotels]
-        whatsapp.send_list(phone, pre + "Which hotel would you like to book?", "Choose hotel", rows)
+        _sender(phone).send_list(phone, pre + "Which hotel would you like to book?", "Choose hotel", rows)
 
     elif step == "DATE":
-        whatsapp.send_text(
+        _sender(phone).send_text(
             phone,
             pre + "Which date? Type it like *25 Dec*, *25/12* or *tomorrow*.\n"
                   f"Bookings are open until {fmt_date(config.window_end())}.",
@@ -126,7 +131,7 @@ def ask(phone, step, data, note=""):
             if free:
                 rows.append({"id": f"p:{i}", "title": f"{name} {hr(a)}-{hr(b)}"[:24],
                              "description": f"{len(free)} start time(s) available"})
-        whatsapp.send_list(
+        _sender(phone).send_list(
             phone, pre + f"{data['hotel_name']}, {fmt_date(d)}\nWhen does your booking START?",
             "Choose time of day", rows)
 
@@ -138,7 +143,7 @@ def ask(phone, step, data, note=""):
             _set(phone, "PERIOD", data)
             return ask(phone, "PERIOD", data, pre + "No free start times in that block.")
         rows = [{"id": f"s:{h}", "title": hr(h)} for h in starts]
-        whatsapp.send_list(phone, pre + "Pick your START time (check-in):", "Choose start", rows)
+        _sender(phone).send_list(phone, pre + "Pick your START time (check-in):", "Choose start", rows)
 
     elif step == "END":
         d, counts, n, min_h = _context(data)
@@ -148,17 +153,17 @@ def ask(phone, step, data, note=""):
             return ask(phone, "START", data, pre + "That start time just filled up.")
         rows = [{"id": f"e:{e}", "title": hr(e),
                  "description": f"{e - data['start']} hour(s) total"} for e in ends]
-        whatsapp.send_list(
+        _sender(phone).send_list(
             phone, pre + f"Starting {hr(data['start'])}. Pick your END time (check-out):",
             "Choose end", rows)
 
     elif step == "NAME":
-        whatsapp.send_text(phone, pre + "Almost done! What name should the booking be under?")
+        _sender(phone).send_text(phone, pre + "Almost done! What name should the booking be under?")
 
     elif step == "CONFIRM":
         d = date.fromisoformat(data["date"])
         s, e = data["start"], data["end"]
-        whatsapp.send_buttons(
+        _sender(phone).send_buttons(
             phone,
             pre + "Please confirm your booking:\n\n"
                   f"Hotel: {data['hotel_name']}\n"
@@ -170,7 +175,7 @@ def ask(phone, step, data, note=""):
 
 
 def show_menu(phone):
-    whatsapp.send_buttons(
+    _sender(phone).send_buttons(
         phone, "Hello! 👋 How can I help you today?",
         [("book", "Book a slot"), ("mine", "My bookings")],
     )
@@ -186,7 +191,7 @@ def show_mine(phone):
     with db.tx() as c:
         rows = booking.upcoming_for(c, phone, config.today())
     if not rows:
-        whatsapp.send_buttons(phone, "You have no upcoming bookings.", [("book", "Book a slot")])
+        _sender(phone).send_buttons(phone, "You have no upcoming bookings.", [("book", "Book a slot")])
         return
     items = []
     for b in rows:
@@ -196,7 +201,7 @@ def show_mine(phone):
             "title": f"{d.strftime('%d %b')} {hr(b['start_hour'])}-{hr(b['end_hour'])}",
             "description": b["hotel_name"],
         })
-    whatsapp.send_list(phone, "Your upcoming bookings. Tap one to cancel it:", "My bookings", items)
+    _sender(phone).send_list(phone, "Your upcoming bookings. Tap one to cancel it:", "My bookings", items)
 
 
 def confirm_cancel(phone, booking_id):
@@ -206,9 +211,9 @@ def confirm_cancel(phone, booking_id):
             "WHERE b.id=? AND b.phone=? AND b.status='confirmed'", (booking_id, phone),
         ).fetchone()
     if not b:
-        return whatsapp.send_text(phone, "I couldn't find that booking (maybe it's already cancelled).")
+        return _sender(phone).send_text(phone, "I couldn't find that booking (maybe it's already cancelled).")
     d = date.fromisoformat(b["date"])
-    whatsapp.send_buttons(
+    _sender(phone).send_buttons(
         phone,
         f"Cancel this booking?\n\n{b['hotel_name']}\n{fmt_date(d)}, {hr(b['start_hour'])} to {hr(b['end_hour'])}",
         [(f"cxyes:{booking_id}", "Yes, cancel"), ("menu", "Keep it")],
@@ -218,17 +223,20 @@ def confirm_cancel(phone, booking_id):
 def do_cancel(phone, booking_id):
     b = booking.cancel_booking(booking_id, phone)
     if not b:
-        return whatsapp.send_text(phone, "I couldn't find that booking (maybe it's already cancelled).")
+        return _sender(phone).send_text(phone, "I couldn't find that booking (maybe it's already cancelled).")
     d = date.fromisoformat(b["date"])
-    whatsapp.send_text(phone, f"Your booking on {fmt_date(d)} ({hr(b['start_hour'])} to {hr(b['end_hour'])}) is cancelled.")
-    _alert_owner(
+    _sender(phone).send_text(phone, f"Your booking on {fmt_date(d)} ({hr(b['start_hour'])} to {hr(b['end_hour'])}) is cancelled.")
+    _alert_owner(phone,
         f"Booking CANCELLED #{b['id']}\n{b['hotel_name']}, Room {b['room_number']}\n"
         f"{fmt_date(d)}, {hr(b['start_hour'])} to {hr(b['end_hour'])}\n{b['guest_name']} ({b['phone']})")
     sheets.sync_async(b["hotel_id"], [d])
 
 
-def _alert_owner(text):
-    if config.OWNER_PHONE:
+def _alert_owner(phone, text):
+    if phone.startswith('tg:'):
+        if config.TELEGRAM_OWNER_CHAT_ID:
+            telegram.send_text('tg:' + config.TELEGRAM_OWNER_CHAT_ID, text)
+    elif config.OWNER_PHONE:
         whatsapp.send_text(config.OWNER_PHONE, text)
 
 
@@ -243,7 +251,7 @@ def finalize(phone, data):
         return ask(phone, "DATE", data, "Sorry, that slot was just taken by someone else. Please choose another date.")
 
     _clear(phone)
-    whatsapp.send_text(
+    _sender(phone).send_text(
         phone,
         f"✅ Booked! Booking #{res['id']}\n\n{data['hotel_name']}\n{fmt_date(d)}\n"
         f"{hr(s)} to {hr(e)}\nName: {data['name']}\n\n"
@@ -254,7 +262,7 @@ def finalize(phone, data):
     for m in res["moved"]:
         msg += (f"\n\nNote: booking #{m['id']} ({m['guest']}, {m['phone']}) was moved from "
                 f"room {m['from_room']} to room {m['to_room']} to fit this booking.")
-    _alert_owner(msg)
+    _alert_owner(phone, msg)
     sheets.sync_async(data["hotel_id"], [d])
 
 
@@ -286,7 +294,7 @@ def handle(phone: str, kind: str, value: str):
             if low in ("cancel", "stop", "exit", "abort"):
                 if step:
                     _clear(phone)
-                    whatsapp.send_text(phone, "No problem, I've stopped that booking.")
+                    _sender(phone).send_text(phone, "No problem, I've stopped that booking.")
                     return show_menu(phone)
                 return show_mine(phone)
             if low in ("my bookings", "bookings", "mine"):

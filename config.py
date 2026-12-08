@@ -17,6 +17,11 @@ APP_SECRET = os.getenv("APP_SECRET", "")        # optional: verifies Meta's sign
 OWNER_PHONE = os.getenv("OWNER_PHONE", "")      # e.g. 919876543210, gets booking alerts
 
 # Booking rules
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+TELEGRAM_WEBHOOK_URL = os.getenv("TELEGRAM_WEBHOOK_URL", "")
+TELEGRAM_OWNER_CHAT_ID = os.getenv("TELEGRAM_OWNER_CHAT_ID", "")
+
 MAX_HOURS = int(os.getenv("MAX_HOURS", "8"))    # longest single booking (list limit is 10 rows)
 DB_PATH = os.getenv("DB_PATH", "hotel.db")
 

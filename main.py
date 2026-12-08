@@ -12,6 +12,7 @@ import config
 import db
 import flow
 import sheets
+import telegram
 import whatsapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -33,6 +34,7 @@ def _daily_jobs():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    telegram.register_webhook()
     scheduler.add_job(_daily_jobs, "cron", hour=3, minute=0)
     scheduler.start()
     yield
@@ -80,7 +82,7 @@ def _process(payload: dict) -> None:
 
 def _handle_message(msg: dict) -> None:
     mid, phone = msg.get("id"), msg.get("from")
-    if not mid or not phone:
+    if not mid or not isinstance(phone, str) or not phone.isdigit():
         return
     with db.tx() as c:  # Meta retries deliveries; process each message once
         cur = c.execute("INSERT OR IGNORE INTO seen_messages(id) VALUES(?)", (mid,))
@@ -109,3 +111,36 @@ async def incoming(request: Request, background: BackgroundTasks):
         raise HTTPException(status_code=400, detail="Bad JSON")
     background.add_task(_process, payload)  # reply 200 to Meta immediately
     return {"status": "ok"}
+
+
+@app.post("/telegram/webhook")
+def telegram_incoming(update: dict, request: Request):
+    secret = config.TELEGRAM_WEBHOOK_SECRET
+    if not secret or not config.TELEGRAM_BOT_TOKEN:
+        raise HTTPException(503, "Telegram is not configured")
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(secret.encode(), supplied.encode()):
+        raise HTTPException(403, "Bad webhook secret")
+    callback = update.get("callback_query") or {}
+    message = callback.get("message") or update.get("message") or {}
+    chat = message.get("chat", {})
+    if chat.get("type") != "private" or not isinstance(chat.get("id"), int):
+        return {"ok": True}
+    update_id = update.get("update_id")
+    if not isinstance(update_id, int):
+        raise HTTPException(400, "Missing update ID")
+    with db.tx() as c:
+        inserted = c.execute("INSERT OR IGNORE INTO seen_messages(id) VALUES(?)", (f"tg:{update_id}",))
+        if not inserted.rowcount:
+            return {"ok": True}
+    guest = f"tg:{chat['id']}"
+    if callback:
+        telegram.answer_callback(callback["id"])
+        if isinstance(callback.get("data"), str):
+            flow.handle(guest, "reply", callback["data"])
+    elif isinstance(message.get("text"), str):
+        value = message["text"]
+        flow.handle(guest, "text", "start" if value.split()[:1] == ["/start"] else value)
+    else:
+        telegram.send_text(guest, "Send /start to open the booking menu.")
+    return {"ok": True}
