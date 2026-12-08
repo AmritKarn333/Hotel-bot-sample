@@ -1,6 +1,7 @@
-"""Exercise poll navigation and an overnight reservation with a temporary SQLite DB."""
+"""Exercise tap-to-fill navigation and an overnight reservation with a temporary SQLite DB."""
 import os
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,43 +20,41 @@ sent = []
 peer = "12345@lid"
 
 
-def capture(chat, body, options=None):
-    sent.append((body, options))
-    return f"poll-{len(sent)}"
+def capture(chat, body):
+    sent.append(body)
 
 
 waha._post = capture
 
 
 def message(body):
-    waha.receive({"session": "default", "event": "message", "payload": {
+    waha.receive({"session": "default", "event": "message", "me": {"id": "15555550123@c.us"}, "payload": {
         "from": peer, "fromMe": False, "body": body, "id": f"msg-{len(sent)}"}}, flow.handle)
 
 
-def vote(prefix, poll_id=None):
-    label = next(label for label in sent[-1][1] if label.startswith(prefix))
-    waha.receive({"session": "default", "event": "poll.vote", "payload": {
-        "poll": {"fromMe": True, "id": poll_id or f"poll-{len(sent)}"},
-        "vote": {"from": peer, "fromMe": False, "selectedOptions": [label],
-                 "id": f"vote-{len(sent)}-{poll_id}"}}}, flow.handle)
+def tap(prefix):
+    links = [urlsplit(line) for line in sent[-1].splitlines() if line.startswith("https://wa.me/")]
+    assert links and all(link.path == "/15555550123" for link in links)
+    labels = [parse_qs(link.query)["text"][0] for link in links]
+    message(next(label for label in labels if label.startswith(prefix)))
 
 
 day = config.today() + timedelta(days=8)
 tomorrow = day + timedelta(days=1)
 message("hotel demo")
-vote("Book a slot")
-vote("Hotel One")
-vote("Next week")
-vote(flow.fmt_date(day))
-vote("Evening")
-vote("11 PM")
-vote("2 AM (+1d)")
+tap("Book a slot")
+tap("Hotel One")
+tap("Next week")
+tap(flow.fmt_date(day))
+tap("Evening")
+tap("11 PM")
+tap("2 AM (+1d)")
 message("Ada")
 n = len(sent)
-vote("Yes", poll_id="stale")
+waha.receive({"event": "poll.vote.failed", "session": "default"}, flow.handle)
 assert len(sent) == n
-vote("Yes")
-assert "Booked!" in sent[-1][0]
+tap("Yes")
+assert "Booked!" in sent[-1]
 with db.tx() as c:
     row = booking.bookings_on(c, 1, tomorrow)[0]
     assert (row["start_hour"], row["end_hour"]) == (0, 2)
@@ -72,4 +71,4 @@ assert sheets._day_update(1, tomorrow)["values"][0][0].startswith("4/4\n")
 assert booking.cancel_booking(row["id"], "waha:" + peer)
 assert "Ada" not in sheets._day_update(1, tomorrow)["values"][0][0]
 assert sheets._day_update(1, day)["values"][0][23] == ""
-print("Poll calendar, overnight allocation, full-room conflict, cancellation and Sheet cells passed.")
+print("Tap-to-fill calendar, overnight allocation, full-room conflict, cancellation and Sheet cells passed.")
