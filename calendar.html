@@ -18,8 +18,8 @@ input,select{background:white;color:inherit;border:1px solid #74857e}button{back
 <label hidden>Check-in time<select id="start"></select></label>
 <label hidden>Checkout date<select id="checkout"></select></label>
 <label hidden>Checkout time<select id="end"></select></label>
-<button hidden>Save dates and times</button>
-</form><p id="status" role="status" aria-live="polite"></p></main>
+<button hidden>Save and return to WhatsApp</button>
+</form><p id="status" role="status" aria-live="polite"></p><a id="return-chat" hidden>Open WhatsApp chat</a></main>
 <script>
 const form = document.querySelector('form');
 const [day, start, checkout, end] = form.querySelectorAll('input,select');
@@ -88,7 +88,16 @@ form.addEventListener('submit', async event => {
   for (const field of form.elements) field.disabled = true;
   try {
     const response = await post('select', data);
-    if (response.ok) stop('Return to WhatsApp and enter the guest name to continue your booking.');
+    if (response.ok) {
+      const {chat_url} = await response.json();
+      stop('Dates and times saved. Return to WhatsApp to enter the guest name.');
+      if (chat_url) {
+        const link = document.querySelector('#return-chat');
+        link.href = chat_url;
+        link.hidden = false;
+        window.location.replace(chat_url);
+      }
+    }
     else if (response.status === 410) stop('This link has expired or was already used. Return to WhatsApp.');
     else if (response.status === 409) {
       await loadTimes();

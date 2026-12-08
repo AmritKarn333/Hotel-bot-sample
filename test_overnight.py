@@ -61,7 +61,7 @@ assert {"day": day.isoformat(), "hour": 11} in options["9"]
 selection = dict(query, start=23, checkout=tomorrow.isoformat(), end=2)
 assert client.post("/calendar/select", json=dict(selection, checkout=day.isoformat())).status_code == 409
 assert client.post("/calendar/select", json=dict(selection, end=12)).status_code == 409
-assert client.post("/calendar/select", json=selection).status_code == 200
+assert client.post("/calendar/select", json=selection).json() == {"ok": True, "chat_url": "https://wa.me/15555550123"}
 assert client.post("/calendar/select", json=selection).status_code == 410
 assert "What name" in sent[-1]
 message("Ada")

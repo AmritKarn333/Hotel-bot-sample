@@ -81,6 +81,25 @@ def send_buttons(chat, body, buttons):
     send_list(chat, body, "", [{"id": key, "title": title} for key, title in buttons])
 
 
+def _account_number(jid):
+    match = re.fullmatch(r"([1-9][0-9]{5,14})(?::[0-9]+)?@(c\.us|s\.whatsapp\.net)", str(jid))
+    return match[1] if match else None
+
+
+def return_chat_url():
+    with db.tx() as c:
+        number = db.get_meta(c, "waha_account_number")
+    if not number:
+        try:
+            response = httpx.get(os.environ["WAHA_URL"].rstrip("/") + "/api/sessions/default",
+                                 headers={"X-Api-Key": os.environ["WAHA_API_KEY"]}, timeout=3, trust_env=False)
+            response.raise_for_status()
+            number = _account_number((response.json().get("me") or {}).get("id"))
+        except (httpx.HTTPError, ValueError, KeyError):
+            return None
+    return f"https://wa.me/{number}" if number else None
+
+
 def receive(event, handle):
     if event.get("event") != "message" or event.get("session") != "default":
         return
@@ -101,6 +120,9 @@ def receive(event, handle):
             start = body.casefold() == "hotel demo"
             if not start and not menu:
                 return
+            number = _account_number((event.get("me") or {}).get("id")) or _account_number(msg.get("to"))
+            if number and number != db.get_meta(c, "waha_account_number"):
+                db.set_meta(c, "waha_account_number", number)
             message_id = "waha:" + mid
             fresh = c.execute("INSERT OR IGNORE INTO seen_messages(id) VALUES(?)", (message_id,)).rowcount
         if fresh:

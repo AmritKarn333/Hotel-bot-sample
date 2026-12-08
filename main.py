@@ -208,4 +208,4 @@ def calendar_select(selection: CalendarSelection):
         raise HTTPException(410, "Expired link")
     if result == "unavailable":
         raise HTTPException(409, "That time is unavailable")
-    return {"ok": True}
+    return {"ok": True, "chat_url": waha.return_chat_url()}
