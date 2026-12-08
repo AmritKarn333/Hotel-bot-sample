@@ -101,15 +101,30 @@ def _clear(phone):
 
 
 # ---------- availability context ----------
+def _hour_counts(c, hotel_id, day):
+    counts, rooms = booking.occupancy(c, hotel_id, day)
+    for extra_day in booking.occupied_dates(day, 23 + config.MAX_HOURS)[1:]:
+        if extra_day <= config.window_end():
+            counts.extend(booking.occupancy(c, hotel_id, extra_day)[0])
+    earliest = config.now().hour + 1 if day == config.today() else 0
+    return counts, rooms, earliest
+
+
 def _context(data):
-    d = date.fromisoformat(data["date"])
+    day = date.fromisoformat(data["date"])
     with db.tx() as c:
-        counts, n = booking.occupancy(c, data["hotel_id"], d)
-        for day in booking.occupied_dates(d, 23 + config.MAX_HOURS)[1:]:
-            if day <= config.window_end():
-                counts.extend(booking.occupancy(c, data["hotel_id"], day)[0])
-    min_hour = config.now().hour + 1 if d == config.today() else 0
-    return d, counts, n, min_hour
+        return day, *_hour_counts(c, data["hotel_id"], day)
+
+
+def calendar_slots(c, hotel_id, day):
+    if not config.today() <= day <= config.window_end():
+        return {}
+    counts, rooms, earliest = _hour_counts(c, hotel_id, day)
+    return {start: booking.valid_ends(counts, rooms, start)
+            for start in booking.valid_starts(counts, rooms, earliest)}
+
+
+NAME_PROMPT = "Almost done! What name should the booking be under?"
 
 
 # ---------- prompts ----------
@@ -133,7 +148,7 @@ def ask(phone, step, data, note=""):
             data["calendar_key"] = hashlib.sha256(token.encode()).hexdigest()
             data["calendar_expires"] = int(time.time()) + 1800
             _set(phone, step, data)
-            return waha.send_text(phone, pre + "Choose your check-in date here (valid for 30 minutes):\n"
+            return waha.send_text(phone, pre + "Choose your check-in and checkout dates and times here (valid for 30 minutes):\n"
                                   + config.CALENDAR_URL + "#" + token + "\nOr type a date in this chat.")
         today = config.today()
         last = config.window_end()
@@ -186,7 +201,7 @@ def ask(phone, step, data, note=""):
             "Choose end", rows)
 
     elif step == "NAME":
-        _sender(phone).send_text(phone, pre + "Almost done! What name should the booking be under?")
+        _sender(phone).send_text(phone, pre + NAME_PROMPT)
 
     elif step == "CONFIRM":
         d = date.fromisoformat(data["date"])

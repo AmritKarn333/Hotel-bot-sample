@@ -2,36 +2,99 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Choose your check-in date</title>
+<title>Choose your stay</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f5ef;color:#182e29;font:17px/1.5 system-ui,sans-serif}
-main{max-width:30rem;margin:10vh auto;padding:2rem;background:white;border-top:5px solid #276958}
-h1{font:2.1rem Georgia,serif;margin:0 0 1.5rem}label,input,button{display:block;width:100%}
-input,button{margin:.5rem 0 1rem;padding:.8rem;font:inherit;border-radius:.4rem}
-input{background:white;color:inherit;border:1px solid #74857e}button{background:#215c50;color:white;border:0;cursor:pointer}
-button:disabled{opacity:.65}p:empty{display:none}
+main{max-width:32rem;margin:6vh auto;padding:2rem;background:white;border-top:5px solid #276958}
+h1{font:2.1rem Georgia,serif;margin:0 0 1.5rem}label,input,select,button{display:block;width:100%}
+input,select,button{margin:.4rem 0 1rem;padding:.8rem;font:inherit;border-radius:.4rem}
+input,select{background:white;color:inherit;border:1px solid #74857e}button{background:#215c50;color:white;border:0;cursor:pointer}
+[hidden]{display:none!important}button:disabled{opacity:.65}p:empty{display:none}
 </style>
 </head>
-<body><main><h1>Choose your check-in date</h1>
-<form><label for="day">Check-in date</label><input type="date" id="day" required min="{{min}}" max="{{max}}">
-<button>Use this date</button></form><p id="status" role="status" aria-live="polite"></p></main>
+<body><main><h1>Choose your stay</h1>
+<form>
+<label>Check-in date<input type="date" id="day" min="{{min}}" max="{{max}}" required></label>
+<label hidden>Check-in time<select id="start"></select></label>
+<label hidden>Checkout date<select id="checkout"></select></label>
+<label hidden>Checkout time<select id="end"></select></label>
+<button hidden>Save dates and times</button>
+</form><p id="status" role="status" aria-live="polite"></p></main>
 <script>
-const form=document.querySelector('form'), day=document.querySelector('#day'), statusText=document.querySelector('#status');
-const token=location.hash.slice(1);
-if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
-  form.hidden=true;
-  statusText.textContent='Open the calendar link from your booking chat.';
+const form = document.querySelector('form');
+const [day, start, checkout, end] = form.querySelectorAll('input,select');
+const button = form.querySelector('button');
+const statusText = document.querySelector('#status');
+const token = location.hash.slice(1);
+let slots = {}, version = 0;
+function stop(message) {
+  form.hidden = true;
+  statusText.textContent = message;
 }
+if (!/^[A-Za-z0-9_-]{43}$/.test(token)) stop('Open the calendar link from your booking chat.');
+function reset(fields) {
+  for (const field of fields) { field.replaceChildren(); field.parentElement.hidden = true; }
+  button.hidden = true;
+  statusText.textContent = '';
+}
+function populate(field, values, format) {
+  field.replaceChildren(new Option('Select…', ''));
+  for (const value of values) field.add(new Option(format(value), value));
+  field.parentElement.hidden = false;
+}
+function hour(value) {
+  return (Number(value) % 12 || 12) + (Number(value) < 12 ? ' AM' : ' PM');
+}
+function displayDate(iso) {
+  return new Date(iso + 'T12:00:00').toLocaleDateString(undefined, {weekday:'short', month:'short', day:'numeric', year:'numeric'});
+}
+async function post(path, data) {
+  return fetch('/calendar/' + path, {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({token, day:day.value, ...data})});
+}
+async function loadTimes() {
+  const current = ++version;
+  slots = {};
+  reset([start, checkout, end]);
+  if (!day.value || !day.validity.valid) return;
+  statusText.textContent = 'Checking available times…';
+  try {
+    const response = await post('options', {});
+    if (current !== version) return;
+    if (response.status === 410) return stop('This link has expired or was already used. Return to WhatsApp.');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (current !== version) return;
+    slots = data;
+    if (!Object.keys(slots).length) { statusText.textContent = 'No times available. Choose another check-in date.'; return; }
+    populate(start, Object.keys(slots), hour);
+    statusText.textContent = '';
+  } catch { if (current === version) statusText.textContent = 'Could not load times. Select the date again or refresh this page.'; }
+}
+day.addEventListener('change', loadTimes);
+start.addEventListener('change', () => {
+  reset([checkout, end]);
+  if (start.value) populate(checkout, new Set(slots[start.value].map(slot => slot.day)), displayDate);
+});
+checkout.addEventListener('change', () => {
+  reset([end]);
+  if (checkout.value) populate(end, slots[start.value].filter(slot => slot.day === checkout.value).map(slot => slot.hour), hour);
+});
+end.addEventListener('change', () => { button.hidden = end.value === ''; });
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  form.querySelector('button').disabled=true;
+  if (end.value === '' || !checkout.value || start.value === '') return;
+  const data = {start:Number(start.value), checkout:checkout.value, end:Number(end.value)};
+  for (const field of form.elements) field.disabled = true;
   try {
-    const response=await fetch('/calendar/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,day:day.value})});
-    if(response.ok){form.hidden=true;statusText.textContent='Return to WhatsApp for the next booking question.';}
-    else if(response.status===410){form.hidden=true;statusText.textContent='This link has expired or was already used. Return to WhatsApp to continue.';}
-    else if(response.status===422){statusText.textContent='Choose a date within the booking window.';}
-    else{throw new Error();}
-  } catch {statusText.textContent='Could not reach the booking service. Please try again.';}
-  form.querySelector('button').disabled=false;
+    const response = await post('select', data);
+    if (response.ok) stop('Return to WhatsApp and enter the guest name to continue your booking.');
+    else if (response.status === 410) stop('This link has expired or was already used. Return to WhatsApp.');
+    else if (response.status === 409) {
+      await loadTimes();
+      if (!form.hidden) statusText.textContent = 'That slot just filled. Please choose another available time or date.';
+    } else throw new Error();
+  } catch { statusText.textContent = 'Could not submit your stay. Please try again.'; }
+  finally { for (const field of form.elements) field.disabled = false; }
 });
 </script></body></html>

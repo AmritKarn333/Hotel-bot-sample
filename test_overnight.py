@@ -54,12 +54,16 @@ token = re.search(r"/calendar#([A-Za-z0-9_-]+)", sent[-1])[1]
 client = TestClient(app)
 assert client.get("/calendar").status_code == 200
 assert client.post("/calendar/select", json={"day": "2000-01-01", "token": token}).status_code == 422
-selection = {"day": day.isoformat(), "token": token}
+query = {"day": day.isoformat(), "token": token}
+options = client.post("/calendar/options", json=query).json()
+assert {"day": tomorrow.isoformat(), "hour": 2} in options["23"]
+assert {"day": day.isoformat(), "hour": 11} in options["9"]
+selection = dict(query, start=23, checkout=tomorrow.isoformat(), end=2)
+assert client.post("/calendar/select", json=dict(selection, checkout=day.isoformat())).status_code == 409
+assert client.post("/calendar/select", json=dict(selection, end=12)).status_code == 409
 assert client.post("/calendar/select", json=selection).status_code == 200
 assert client.post("/calendar/select", json=selection).status_code == 410
-choose("Evening")
-choose("11 PM")
-choose("2 AM (+1d)")
+assert "What name" in sent[-1]
 message("Ada")
 n = len(sent)
 waha.receive({"event": "poll.vote.failed", "session": "default"}, flow.handle)

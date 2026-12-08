@@ -123,23 +123,32 @@ def receive(event, handle):
                     handle(chat, "text", body)
         _flush(message_id)
 
-def submit_calendar_date(token, day, handle):
+def calendar_session(c, token):
     key = hashlib.sha256(token.encode()).hexdigest()
-    message_id = "calendar:" + key
+    return c.execute(
+        """SELECT phone, data FROM sessions WHERE step='DATE' AND phone LIKE 'waha:%'
+           AND json_extract(data, '$.calendar_key')=?
+           AND json_extract(data, '$.calendar_expires')>=?
+           AND json_extract(data, '$.date_mode')='calendar'""", (key, int(time.time()))).fetchone()
+
+
+def submit_calendar_stay(token, day, start, end, slots, prompt):
+    message_id = "calendar:" + hashlib.sha256(token.encode()).hexdigest()
     with _lock:
         with db.tx() as c:
-            retry = c.execute("SELECT 1 FROM waha_outbox WHERE message_id=?", (message_id,)).fetchone()
-            row = c.execute(
-                """SELECT phone FROM sessions WHERE step='DATE' AND phone LIKE 'waha:%'
-                   AND json_extract(data, '$.calendar_key')=?
-                   AND json_extract(data, '$.calendar_expires')>=?
-                   AND json_extract(data, '$.date_mode')='calendar'""", (key, int(time.time()))).fetchone()
-        if retry:
-            _flush(message_id)
-            return True
-        if not row:
-            return False
-        _delivery.message_id = message_id
-        handle(row["phone"], "reply", "date:" + day.isoformat())
+            row = calendar_session(c, token)
+            if row:
+                data = json.loads(row["data"])
+                if end not in slots(c, data["hotel_id"], day).get(start, []):
+                    return "unavailable"
+                data.update(date=day.isoformat(), start=start, end=end)
+                data.pop("calendar_key", None)
+                c.execute("UPDATE sessions SET step='NAME',data=?,updated_at=datetime('now') WHERE phone=?",
+                          (json.dumps(data), row["phone"]))
+                c.execute("INSERT OR REPLACE INTO waha_menus(chat,choices) VALUES(?, '[]')", (row["phone"],))
+                c.execute("INSERT INTO waha_outbox(message_id,chat,body) VALUES(?,?,?)",
+                          (message_id, row["phone"], prompt))
+            elif not c.execute("SELECT 1 FROM waha_outbox WHERE message_id=?", (message_id,)).fetchone():
+                return "expired"
         _flush(message_id)
-        return True
+    return "ok"

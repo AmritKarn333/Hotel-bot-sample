@@ -3,12 +3,12 @@ import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import re
 
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -168,9 +168,15 @@ async def waha_incoming(request: Request):
     await run_in_threadpool(waha.receive, event, flow.handle)
     return {"ok": True}
 
-class CalendarSelection(BaseModel):
-    token: str
+class CalendarDay(BaseModel):
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
     day: date
+
+
+class CalendarSelection(CalendarDay):
+    start: int = Field(ge=0, le=23)
+    checkout: date
+    end: int = Field(ge=0, le=23)
 
 
 @app.get("/calendar", response_class=HTMLResponse)
@@ -182,12 +188,24 @@ def calendar_page():
                                  "X-Frame-Options": "DENY"})
 
 
+@app.post("/calendar/options")
+def calendar_options(request: CalendarDay):
+    with db.tx() as c:
+        session = waha.calendar_session(c, request.token)
+        if not session:
+            raise HTTPException(410, "Expired link")
+        slots = flow.calendar_slots(c, json.loads(session["data"])["hotel_id"], request.day)
+    return {start: [{"day": request.day + timedelta(days=end // 24), "hour": end % 24}
+                    for end in ends] for start, ends in slots.items() if ends}
+
+
 @app.post("/calendar/select")
 def calendar_select(selection: CalendarSelection):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", selection.token):
+    end = (selection.checkout - selection.day).days * 24 + selection.end
+    result = waha.submit_calendar_stay(selection.token, selection.day, selection.start, end,
+                                       flow.calendar_slots, flow.NAME_PROMPT)
+    if result == "expired":
         raise HTTPException(410, "Expired link")
-    if not config.today() <= selection.day <= config.window_end():
-        raise HTTPException(422, "Choose a date in the booking window")
-    if not waha.submit_calendar_date(selection.token, selection.day, flow.handle):
-        raise HTTPException(410, "Expired link")
+    if result == "unavailable":
+        raise HTTPException(409, "That time is unavailable")
     return {"ok": True}
