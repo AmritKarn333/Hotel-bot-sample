@@ -110,20 +110,56 @@ def _hour_counts(c, hotel_id, day):
     return counts, rooms, earliest
 
 
-def _context(data):
-    day = date.fromisoformat(data["date"])
-    with db.tx() as c:
-        return day, *_hour_counts(c, data["hotel_id"], day)
-
-
-def calendar_slots(c, hotel_id, day):
+def calendar_slots(c, day):
     if not config.today() <= day <= config.window_end():
         return {}
-    counts, rooms, earliest = _hour_counts(c, hotel_id, day)
-    return {start: booking.valid_ends(counts, rooms, start)
-            for start in booking.valid_starts(counts, rooms, earliest)}
+    longest = {}
+    for hotel in booking.get_hotels(c):
+        if hotel["name"] not in config.HOURLY_RATES:
+            continue
+        counts, rooms, earliest = _hour_counts(c, hotel["id"], day)
+        for start in booking.valid_starts(counts, rooms, earliest):
+            ends = booking.valid_ends(counts, rooms, start)
+            if len(ends) > len(longest.get(start, [])):
+                longest[start] = ends
+    return longest
 
 
+def hotel_options(c, day, start, end):
+    if not config.today() <= day <= config.window_end() or not 0 <= start < 24 or not 0 < end-start <= config.MAX_HOURS:
+        return []
+    rows = []
+    for hotel in booking.get_hotels(c):
+        rate = config.HOURLY_RATES.get(hotel["name"])
+        if rate is None:
+            continue
+        counts, rooms, earliest = _hour_counts(c, hotel["id"], day)
+        if start >= earliest and end in booking.valid_ends(counts, rooms, start):
+            rows.append({"id": f"h:{hotel['id']}", "title": hotel["name"],
+                         "description": f"₹{rate}/hour · ₹{rate * (end-start):,} total"})
+    return rows
+
+
+def draft_slots(data):
+    with db.tx() as c:
+        return calendar_slots(c, date.fromisoformat(data["date"]))
+
+
+def stay_summary(data):
+    day = date.fromisoformat(data["date"])
+    start, end = data["start"], data["end"]
+    checkout = day + timedelta(days=end // 24)
+    return (f"Check-in: {fmt_date(day)}, {hr(start)}\n"
+            f"Checkout: {fmt_date(checkout)}, {hr(end % 24)}")
+
+
+def bill(data):
+    rate = data.get("hourly_rate", config.HOURLY_RATES.get(data["hotel_name"]))
+    hours = data["end"] - data["start"]
+    return f"Bill: {hours} hours × ₹{rate}/hour = ₹{hours * rate:,}"
+
+
+HOTEL_PROMPT = "Which available hotel would you like?"
 NAME_PROMPT = "Almost done! What name should the booking be under?"
 
 
@@ -132,10 +168,14 @@ def ask(phone, step, data, note=""):
     pre = f"{note}\n\n" if note else ""
 
     if step == "HOTEL":
+        if not all(key in data for key in ("date", "start", "end")):
+            return start_booking(phone)
         with db.tx() as c:
-            hotels = booking.get_hotels(c)
-        rows = [{"id": f"h:{h['id']}", "title": h["name"]} for h in hotels]
-        _sender(phone).send_list(phone, pre + "Which hotel would you like to book?", "Choose hotel", rows)
+            rows = hotel_options(c, date.fromisoformat(data["date"]), data["start"], data["end"])
+        if not rows:
+            _set(phone, "DATE", {})
+            return ask(phone, "DATE", {}, "No hotel is available for that entire stay. Choose another date.")
+        _sender(phone).send_list(phone, pre + HOTEL_PROMPT, "Choose hotel", rows)
 
     elif step == "DATE":
         if data.get("date_mode") == "type":
@@ -162,12 +202,11 @@ def ask(phone, step, data, note=""):
         _sender(phone).send_list(phone, pre + "Choose your check-in date", "Open calendar", rows)
 
     elif step == "PERIOD":
-        d, counts, n, min_h = _context(data)
-        starts = booking.valid_starts(counts, n, min_h)
+        starts = list(draft_slots(data))
         if not starts:
             data.pop("date", None)
             _set(phone, "DATE", data)
-            return ask(phone, "DATE", data, pre + f"Sorry, {data['hotel_name']} has no free slots on that date. Please pick another date.")
+            return ask(phone, "DATE", data, pre + "No hotels have free slots on that date. Please pick another date.")
         rows = []
         for i, (a, b, name) in enumerate(PERIODS):
             free = [h for h in starts if a <= h < b]
@@ -175,13 +214,12 @@ def ask(phone, step, data, note=""):
                 rows.append({"id": f"p:{i}", "title": f"{name} {hr(a)}-{hr(b)}"[:24],
                              "description": f"{len(free)} start time(s) available"})
         _sender(phone).send_list(
-            phone, pre + f"{data['hotel_name']}, {fmt_date(d)}\nWhen does your booking START?",
+            phone, pre + f"{fmt_date(date.fromisoformat(data['date']))}\nWhen does your booking START?",
             "Choose time of day", rows)
 
     elif step == "START":
-        d, counts, n, min_h = _context(data)
         a, b, _ = PERIODS[data["period"]]
-        starts = [h for h in booking.valid_starts(counts, n, min_h) if a <= h < b]
+        starts = [h for h in draft_slots(data) if a <= h < b]
         if not starts:
             _set(phone, "PERIOD", data)
             return ask(phone, "PERIOD", data, pre + "No free start times in that block.")
@@ -189,30 +227,32 @@ def ask(phone, step, data, note=""):
         _sender(phone).send_list(phone, pre + "Pick your START time (check-in):", "Choose start", rows)
 
     elif step == "END":
-        d, counts, n, min_h = _context(data)
-        ends = booking.valid_ends(counts, n, data["start"])
+        ends = draft_slots(data).get(data["start"], [])
         if not ends:
             _set(phone, "START", data)
             return ask(phone, "START", data, pre + "That start time just filled up.")
         rows = [{"id": f"e:{e}", "title": hr(e),
                  "description": f"{e - data['start']} hour(s) total"} for e in ends]
+        offset = max(0, min(data.get("end_page", 0), (len(rows)-1)//8)) * 8
+        page = rows[offset:offset+8]
+        if offset:
+            page.append({"id": f"page:{offset//8-1}", "title": "Earlier times"})
+        if offset+8 < len(rows):
+            page.append({"id": f"page:{offset//8+1}", "title": "Later times"})
         _sender(phone).send_list(
             phone, pre + f"Starting {hr(data['start'])}. Pick your END time (check-out):",
-            "Choose end", rows)
+            "Choose end", page)
 
     elif step == "NAME":
         _sender(phone).send_text(phone, pre + NAME_PROMPT)
 
     elif step == "CONFIRM":
-        d = date.fromisoformat(data["date"])
-        s, e = data["start"], data["end"]
         _sender(phone).send_buttons(
             phone,
             pre + "Please confirm your booking:\n\n"
                   f"Hotel: {data['hotel_name']}\n"
-                  f"Date: {fmt_date(d)}\n"
-                  f"Time: {hr(s)} to {hr(e)} ({e - s} hour{'s' if e - s != 1 else ''})\n"
-                  f"Name: {data['name']}",
+                  f"{stay_summary(data)}\n"
+                  f"Name: {data['name']}\n{bill(data)}",
             [("ok", "Yes, confirm"), ("menu", "No, cancel")],
         )
 
@@ -225,8 +265,8 @@ def show_menu(phone):
 
 
 def start_booking(phone):
-    _set(phone, "HOTEL", {})
-    ask(phone, "HOTEL", {})
+    _set(phone, "DATE", {})
+    ask(phone, "DATE", {})
 
 
 # ---------- cancellation ----------
@@ -290,17 +330,16 @@ def _alert_owner(phone, text):
 def finalize(phone, data):
     d = date.fromisoformat(data["date"])
     s, e = data["start"], data["end"]
-    res = booking.create_booking(data["hotel_id"], d, s, e, data["name"], phone)
+    res = booking.create_booking(data["hotel_id"], d, s, e, data["name"], phone, data.get("hourly_rate", config.HOURLY_RATES[data["hotel_name"]]))
     if res is None:
-        data.pop("date", None)
-        _set(phone, "DATE", data)
-        return ask(phone, "DATE", data, "Sorry, that slot was just taken by someone else. Please choose another date.")
+        _set(phone, "HOTEL", data)
+        return ask(phone, "HOTEL", data, "That hotel just filled up.")
 
     _clear(phone)
     _sender(phone).send_text(
         phone,
-        f"✅ Booked! Booking #{res['id']}\n\n{data['hotel_name']}\n{fmt_date(d)}\n"
-        f"{hr(s)} to {hr(e)}\nName: {data['name']}\n\n"
+        f"✅ Booked! Booking #{res['id']}\n\n{data['hotel_name']}\n{stay_summary(data)}\n"
+        f"Name: {data['name']}\n{bill(data)}\n\n"
         "To cancel, send *cancel* any time.",
     )
     msg = (f"New booking #{res['id']}\n{data['hotel_name']}, Room {res['room_number']}\n"
@@ -355,12 +394,16 @@ def handle(phone: str, kind: str, value: str):
         return show_menu(phone)
 
     if step == "HOTEL" and kind == "reply" and v.startswith("h:"):
+        if not all(key in data for key in ("date", "start", "end")):
+            return start_booking(phone)
         with db.tx() as c:
-            h = booking.get_hotel(c, int(v[2:]))
-        if h:
-            data.update(hotel_id=h["id"], hotel_name=h["name"])
-            _set(phone, "DATE", data)
-            return ask(phone, "DATE", data)
+            rows = hotel_options(c, date.fromisoformat(data["date"]), data["start"], data["end"])
+        hotel = next((row for row in rows if row["id"] == v), None)
+        if hotel:
+            data.update(hotel_id=int(v[2:]), hotel_name=hotel["title"], hourly_rate=config.HOURLY_RATES[hotel["title"]])
+            _set(phone, "NAME", data)
+            return ask(phone, "NAME", data)
+        return ask(phone, "HOTEL", data, "That hotel is no longer available.")
 
     elif step == "DATE":
         if kind == "reply" and v in ("date_mode:type", "date_mode:calendar"):
@@ -400,20 +443,23 @@ def handle(phone: str, kind: str, value: str):
 
     elif step == "START" and kind == "reply" and v.startswith("s:"):
         h = int(v[2:])
-        d, counts, n, min_h = _context(data)
-        if h in booking.valid_starts(counts, n, min_h):
+        if h in draft_slots(data):
             data["start"] = h
             _set(phone, "END", data)
             return ask(phone, "END", data)
         return ask(phone, "START", data, "That time is no longer available.")
 
+    elif step == "END" and kind == "reply" and v.startswith("page:") and v[5:].isdigit():
+        data["end_page"] = int(v[5:])
+        _set(phone, step, data)
+        return ask(phone, step, data)
+
     elif step == "END" and kind == "reply" and v.startswith("e:"):
         e = int(v[2:])
-        d, counts, n, min_h = _context(data)
-        if e in booking.valid_ends(counts, n, data["start"]):
+        if e in draft_slots(data).get(data["start"], []):
             data["end"] = e
-            _set(phone, "NAME", data)
-            return ask(phone, "NAME", data)
+            _set(phone, "HOTEL", data)
+            return ask(phone, "HOTEL", data)
         return ask(phone, "END", data, "That end time is no longer available.")
 
     elif step == "NAME" and kind == "text":

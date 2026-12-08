@@ -67,14 +67,18 @@ def send_text(chat, body):
     _send(chat, body, [])
 
 
-def send_list(chat, body, button_label, rows):
+def numbered_menu(body, rows):
     lines = [body, ""]
     for i, row in enumerate(rows, 1):
         detail = row.get("description")
         label = row["title"] + (f" — {detail}" if detail else "")
         lines.append(f"{i}. {label}")
     lines.append("Reply with the option number.")
-    _send(chat, "\n".join(lines), [row["id"] for row in rows])
+    return "\n".join(lines), [row["id"] for row in rows]
+
+
+def send_list(chat, body, button_label, rows):
+    _send(chat, *numbered_menu(body, rows))
 
 
 def send_buttons(chat, body, buttons):
@@ -154,22 +158,24 @@ def calendar_session(c, token):
            AND json_extract(data, '$.date_mode')='calendar'""", (key, int(time.time()))).fetchone()
 
 
-def submit_calendar_stay(token, day, start, end, slots, prompt):
+def submit_calendar_stay(token, day, start, end, hotel_options, prompt):
     message_id = "calendar:" + hashlib.sha256(token.encode()).hexdigest()
     with _lock:
         with db.tx() as c:
             row = calendar_session(c, token)
             if row:
                 data = json.loads(row["data"])
-                if end not in slots(c, data["hotel_id"], day).get(start, []):
+                hotels = hotel_options(c, day, start, end)
+                if not hotels:
                     return "unavailable"
+                message, choices = numbered_menu(prompt, hotels)
                 data.update(date=day.isoformat(), start=start, end=end)
                 data.pop("calendar_key", None)
-                c.execute("UPDATE sessions SET step='NAME',data=?,updated_at=datetime('now') WHERE phone=?",
+                c.execute("UPDATE sessions SET step='HOTEL',data=?,updated_at=datetime('now') WHERE phone=?",
                           (json.dumps(data), row["phone"]))
-                c.execute("INSERT OR REPLACE INTO waha_menus(chat,choices) VALUES(?, '[]')", (row["phone"],))
+                c.execute("INSERT OR REPLACE INTO waha_menus(chat,choices) VALUES(?, ?)", (row["phone"], json.dumps(choices)))
                 c.execute("INSERT INTO waha_outbox(message_id,chat,body) VALUES(?,?,?)",
-                          (message_id, row["phone"], prompt))
+                          (message_id, row["phone"], message))
             elif not c.execute("SELECT 1 FROM waha_outbox WHERE message_id=?", (message_id,)).fetchone():
                 return "expired"
         _flush(message_id)

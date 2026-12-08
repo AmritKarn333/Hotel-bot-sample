@@ -194,7 +194,7 @@ def calendar_options(request: CalendarDay):
         session = waha.calendar_session(c, request.token)
         if not session:
             raise HTTPException(410, "Expired link")
-        slots = flow.calendar_slots(c, json.loads(session["data"])["hotel_id"], request.day)
+        slots = flow.calendar_slots(c, request.day)
     return {start: [{"day": request.day + timedelta(days=end // 24), "hour": end % 24}
                     for end in ends] for start, ends in slots.items() if ends}
 
@@ -203,7 +203,7 @@ def calendar_options(request: CalendarDay):
 def calendar_select(selection: CalendarSelection):
     end = (selection.checkout - selection.day).days * 24 + selection.end
     result = waha.submit_calendar_stay(selection.token, selection.day, selection.start, end,
-                                       flow.calendar_slots, flow.NAME_PROMPT)
+                                       flow.hotel_options, flow.HOTEL_PROMPT)
     if result == "expired":
         raise HTTPException(410, "Expired link")
     if result == "unavailable":

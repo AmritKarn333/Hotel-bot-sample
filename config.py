@@ -22,7 +22,8 @@ TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 TELEGRAM_WEBHOOK_URL = os.getenv("TELEGRAM_WEBHOOK_URL", "")
 TELEGRAM_OWNER_CHAT_ID = os.getenv("TELEGRAM_OWNER_CHAT_ID", "")
 
-MAX_HOURS = int(os.getenv("MAX_HOURS", "8"))    # longest single booking (list limit is 10 rows)
+MAX_HOURS = int(os.getenv("MAX_HOURS", "168"))
+HOURLY_RATES = {"Hotel One": 200, "Hotel Two": 250, "Hotel Three": 150}
 DB_PATH = os.getenv("DB_PATH", "hotel.db")
 
 # Google Sheets (optional; bot works without it)

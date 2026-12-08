@@ -90,7 +90,7 @@ form.addEventListener('submit', async event => {
     const response = await post('select', data);
     if (response.ok) {
       const {chat_url} = await response.json();
-      stop('Dates and times saved. Return to WhatsApp to enter the guest name.');
+      stop('Dates and times saved. Return to WhatsApp to choose an available hotel.');
       if (chat_url) {
         const link = document.querySelector('#return-chat');
         link.href = chat_url;

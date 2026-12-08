@@ -75,6 +75,8 @@ def init_db() -> None:
         try:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            if "hourly_rate" not in {row["name"] for row in c.execute("PRAGMA table_info(bookings)")}:
+                c.execute("ALTER TABLE bookings ADD COLUMN hourly_rate INTEGER")
             if "poll_choices" not in {row["name"] for row in c.execute("PRAGMA table_info(waha_outbox)")}:
                 c.execute("ALTER TABLE waha_outbox ADD COLUMN poll_choices TEXT")
         finally:

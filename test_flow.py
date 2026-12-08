@@ -20,7 +20,7 @@ whatsapp._post = lambda payload: SENT.append(payload)
 
 db.init_db()
 with db.tx() as c:
-    c.execute("INSERT INTO hotels(name, room_count) VALUES('Test Hotel', 2)")
+    c.execute("INSERT INTO hotels(name, room_count) VALUES('Hotel One', 2)")
     for n in (101, 102):
         c.execute("INSERT INTO rooms(hotel_id, number) VALUES(1, ?)", (n,))
 
@@ -84,11 +84,11 @@ P = "919111111111"
 D4 = config.today() + timedelta(days=9)
 flow.handle(P, "text", "hi")
 flow.handle(P, "reply", "book")
-flow.handle(P, "reply", "h:1")
 flow.handle(P, "text", D4.strftime("%d/%m"))
 flow.handle(P, "reply", "p:1")        # morning
 flow.handle(P, "reply", "s:9")
 flow.handle(P, "reply", "e:12")
+flow.handle(P, "reply", "h:1")
 flow.handle(P, "text", "Rahul")
 flow.handle(P, "reply", "ok")
 with db.tx() as c:

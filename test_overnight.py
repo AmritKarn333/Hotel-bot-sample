@@ -47,7 +47,6 @@ day = config.today() + timedelta(days=8)
 tomorrow = day + timedelta(days=1)
 message("hotel demo")
 choose("Book a slot")
-choose("Hotel One")
 config.CALENDAR_URL = "https://booking.example/calendar"
 choose("Browse calendar")
 token = re.search(r"/calendar#([A-Za-z0-9_-]+)", sent[-1])[1]
@@ -60,16 +59,19 @@ assert {"day": tomorrow.isoformat(), "hour": 2} in options["23"]
 assert {"day": day.isoformat(), "hour": 11} in options["9"]
 selection = dict(query, start=23, checkout=tomorrow.isoformat(), end=2)
 assert client.post("/calendar/select", json=dict(selection, checkout=day.isoformat())).status_code == 409
-assert client.post("/calendar/select", json=dict(selection, end=12)).status_code == 409
+assert client.post("/calendar/select", json=dict(selection, checkout=(day+timedelta(days=7)).isoformat(), end=23, start=22)).status_code == 409
 assert client.post("/calendar/select", json=selection).json() == {"ok": True, "chat_url": "https://wa.me/15555550123"}
 assert client.post("/calendar/select", json=selection).status_code == 410
+assert "Hotel Two" in sent[-1] and "₹250/hour" in sent[-1]
+choose("Hotel One")
 assert "What name" in sent[-1]
 message("Ada")
+assert "3 hours × ₹200/hour = ₹600" in sent[-1]
 n = len(sent)
 waha.receive({"event": "poll.vote.failed", "session": "default"}, flow.handle)
 assert len(sent) == n
 choose("Yes")
-assert "Booked!" in sent[-1]
+assert "Booked!" in sent[-1] and "₹600" in sent[-1]
 with db.tx() as c:
     row = booking.bookings_on(c, 1, tomorrow)[0]
     assert (row["start_hour"], row["end_hour"]) == (0, 2)
@@ -88,8 +90,20 @@ assert "Ada" not in sheets._day_update(1, tomorrow)["values"][0][0]
 assert sheets._day_update(1, day)["values"][0][23] == ""
 message("hotel demo")
 choose("Book a slot")
-choose("Hotel One")
 choose("Type a date")
 message("tomorrow")
 assert "Morning" in sent[-1]
 print("Numbered calendar, overnight allocation, full-room conflict, cancellation and Sheet cells passed.")
+
+week = day + timedelta(days=12)
+for i in range(4):
+    assert booking.create_booking(1, week + timedelta(days=3), 12, 13, "Busy", str(i))
+with db.tx() as c:
+    rows = flow.hotel_options(c, week, 9, 177)
+    assert [r["title"] for r in rows] == ["Hotel Two", "Hotel Three"]
+    assert "₹42,000" in rows[0]["description"] and "₹25,200" in rows[1]["description"]
+    assert flow.hotel_options(c, week, 9, 178) == []
+    assert c.execute("SELECT hourly_rate FROM bookings WHERE id=?", (row["id"],)).fetchone()[0] == 200
+assert booking.create_booking(2, week, 9, 177, "Week guest", "demo", 250)
+assert booking.create_booking(2, week, 9, 178, "Too long", "demo") is None
+print("168-hour stays, per-hotel filtering and billing passed.")

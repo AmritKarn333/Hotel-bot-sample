@@ -123,7 +123,7 @@ def _repack(rooms, bks, s, e):
 
 
 # ---------- writes ----------
-def create_booking(hotel_id, d: date, s, e, guest_name, phone):
+def create_booking(hotel_id, d: date, s, e, guest_name, phone, hourly_rate=None):
     """Returns {"id", "room_number", "moved": [...]} or None if the slot is not available."""
     if not (0 <= s < 24 and s < e) or e - s > config.MAX_HOURS:
         return None
@@ -173,9 +173,9 @@ def create_booking(hotel_id, d: date, s, e, guest_name, phone):
             room = assign["new"]
 
         cur = c.execute(
-            "INSERT INTO bookings(hotel_id, room_id, date, start_hour, end_hour, guest_name, phone) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (hotel_id, room["id"], d.isoformat(), s, e, guest_name, phone),
+            "INSERT INTO bookings(hotel_id, room_id, date, start_hour, end_hour, guest_name, phone, hourly_rate) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (hotel_id, room["id"], d.isoformat(), s, e, guest_name, phone, hourly_rate),
         )
         return {"id": cur.lastrowid, "room_number": room["number"], "moved": moved, "dates": sorted(dirty_dates)}
 
