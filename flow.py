@@ -33,8 +33,10 @@ MONTHS = {m: i for i, m in enumerate(
 
 # ---------- formatting / parsing ----------
 def hr(h: int) -> str:
+    if h > 24:
+        return hr(h % 24) + f" (+{h // 24}d)"
     if h == 24:
-        return "12 AM (midnight)"
+        return "12 AM (+1d)"
     return f"{(h % 12) or 12} {'AM' if h < 12 else 'PM'}"
 
 
@@ -100,6 +102,9 @@ def _context(data):
     d = date.fromisoformat(data["date"])
     with db.tx() as c:
         counts, n = booking.occupancy(c, data["hotel_id"], d)
+        for day in booking.occupied_dates(d, 23 + config.MAX_HOURS)[1:]:
+            if day <= config.window_end():
+                counts.extend(booking.occupancy(c, data["hotel_id"], day)[0])
     min_hour = config.now().hour + 1 if d == config.today() else 0
     return d, counts, n, min_hour
 
@@ -115,11 +120,16 @@ def ask(phone, step, data, note=""):
         _sender(phone).send_list(phone, pre + "Which hotel would you like to book?", "Choose hotel", rows)
 
     elif step == "DATE":
-        _sender(phone).send_text(
-            phone,
-            pre + "Which date? Type it like *25 Dec*, *25/12* or *tomorrow*.\n"
-                  f"Bookings are open until {fmt_date(config.window_end())}.",
-        )
+        today = config.today()
+        last = config.window_end()
+        first = max(today, min(last, date.fromisoformat(data.get("calendar", today.isoformat()))))
+        days = [first + timedelta(days=i) for i in range(min(7, (last-first).days + 1))]
+        rows = [{"id": "date:" + day.isoformat(), "title": fmt_date(day)} for day in days]
+        if first > today:
+            rows.append({"id": "week:" + max(today, first-timedelta(days=7)).isoformat(), "title": "Previous week"})
+        if days[-1] < last:
+            rows.append({"id": "week:" + (days[-1]+timedelta(days=1)).isoformat(), "title": "Next week"})
+        _sender(phone).send_list(phone, pre + "Choose your check-in date", "Open calendar", rows)
 
     elif step == "PERIOD":
         d, counts, n, min_h = _context(data)
@@ -173,7 +183,7 @@ def ask(phone, step, data, note=""):
                   f"Date: {fmt_date(d)}\n"
                   f"Time: {hr(s)} to {hr(e)} ({e - s} hour{'s' if e - s != 1 else ''})\n"
                   f"Name: {data['name']}",
-            [("ok", "Confirm"), ("menu", "Cancel")],
+            [("ok", "Yes, confirm"), ("menu", "No, cancel")],
         )
 
 
@@ -232,7 +242,7 @@ def do_cancel(phone, booking_id):
     _alert_owner(phone,
         f"Booking CANCELLED #{b['id']}\n{b['hotel_name']}, Room {b['room_number']}\n"
         f"{fmt_date(d)}, {hr(b['start_hour'])} to {hr(b['end_hour'])}\n{b['guest_name']} ({b['phone']})")
-    sheets.sync_async(b["hotel_id"], [d])
+    sheets.sync_async(b["hotel_id"], booking.occupied_dates(d, b["end_hour"]))
 
 
 def _alert_owner(phone, text):
@@ -269,7 +279,7 @@ def finalize(phone, data):
         msg += (f"\n\nNote: booking #{m['id']} ({m['guest']}, {m['phone']}) was moved from "
                 f"room {m['from_room']} to room {m['to_room']} to fit this booking.")
     _alert_owner(phone, msg)
-    sheets.sync_async(data["hotel_id"], [d])
+    sheets.sync_async(data["hotel_id"], res["dates"])
 
 
 # ---------- main entry ----------
@@ -322,8 +332,22 @@ def handle(phone: str, kind: str, value: str):
             _set(phone, "DATE", data)
             return ask(phone, "DATE", data)
 
-    elif step == "DATE" and kind == "text":
-        d = parse_date(v, config.today())
+    elif step == "DATE":
+        if kind == "reply" and v.startswith("week:"):
+            try:
+                page = date.fromisoformat(v[5:])
+            except ValueError:
+                return ask(phone, step, data)
+            data["calendar"] = page.isoformat()
+            _set(phone, step, data)
+            return ask(phone, step, data)
+        if kind == "reply" and v.startswith("date:"):
+            try:
+                d = date.fromisoformat(v[5:])
+            except ValueError:
+                d = None
+        else:
+            d = parse_date(v, config.today())
         if d is None:
             return ask(phone, "DATE", data, "Sorry, I couldn't read that date.")
         if d < config.today():

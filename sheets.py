@@ -82,6 +82,17 @@ def setup() -> None:
             ws.freeze(rows=1, cols=1)
         _ws(BOOKINGS_TAB, create=True)
     ensure_rows()
+    with db.tx() as c:
+        stays = c.execute("SELECT DISTINCT hotel_id,date,end_hour FROM bookings WHERE status='confirmed'").fetchall()
+    occupied = {(stay["hotel_id"], day) for stay in stays
+                for day in booking.occupied_dates(date.fromisoformat(stay["date"]), stay["end_hour"])}
+    for hotel in hotels:
+        dates = sorted(day for hotel_id, day in occupied if hotel_id == hotel["id"])
+        updates = [update for day in dates if (update := _day_update(hotel["id"], day))]
+        if updates:
+            ws = _ws(_occ_title(hotel["name"]))
+            for start in range(0, len(updates), 100):
+                ws.batch_update(updates[start:start + 100], value_input_option="RAW")
     sync_bookings()
 
 
@@ -111,22 +122,32 @@ def ensure_rows() -> None:
 
 
 # ---------- syncing ----------
-def _cell(booked: int, total: int) -> str:
-    if booked == 0:
+def _cell(guests, total):
+    if not guests:
         return ""
-    return "FULL" if booked >= total else f"{booked}/{total}"
+    return "\n".join([f"{len(guests)}/{total}", *guests])
 
 
-def sync_day(hotel_id: int, d: date) -> None:
+def _day_update(hotel_id: int, d: date):
     with db.tx() as c:
-        hotel = booking.get_hotel(c, hotel_id)
-        counts, n = booking.occupancy(c, hotel_id, d)
+        n = len(booking.rooms_of(c, hotel_id))
+        hours = [[] for _ in range(24)]
+        for stay in booking.bookings_on(c, hotel_id, d):
+            for hour in range(stay["start_hour"], stay["end_hour"]):
+                hours[hour].append(f"Room {stay['room_number']} — {stay['guest_name']}")
         window_start = date.fromisoformat(db.get_meta(c, "window_start"))
     row = _row_index(window_start, d)
     if row < 2:
         return
-    ws = _ws(_occ_title(hotel["name"]))
-    ws.update(values=[[_cell(x, n) for x in counts]], range_name=f"B{row}:Y{row}")
+    return {"values": [[_cell(x, n) for x in hours]], "range": f"B{row}:Y{row}"}
+
+
+def sync_day(hotel_id: int, d: date) -> None:
+    update = _day_update(hotel_id, d)
+    if update:
+        with db.tx() as c:
+            hotel = booking.get_hotel(c, hotel_id)
+        _ws(_occ_title(hotel["name"])).update(values=update["values"], range_name=update["range"])
 
 
 def sync_bookings() -> None:
@@ -136,12 +157,13 @@ def sync_bookings() -> None:
             "JOIN hotels h ON h.id=b.hotel_id JOIN rooms r ON r.id=b.room_id "
             "ORDER BY b.date, b.start_hour, b.id"
         ).fetchall()
-    data = [["ID", "Hotel", "Room", "Date", "From", "To", "Hours", "Guest", "Phone", "Status"]]
+    data = [["ID", "Hotel", "Room", "Date", "From", "To", "Hours", "Guest", "Phone", "Status", "Checkout date"]]
     for b in rows:
         data.append([
             b["id"], b["hotel_name"], b["room_number"], b["date"],
             f"{b['start_hour']:02d}:00", f"{b['end_hour'] % 24:02d}:00",
             b["end_hour"] - b["start_hour"], b["guest_name"], b["phone"], b["status"],
+            (date.fromisoformat(b["date"]) + timedelta(days=b["end_hour"] // 24)).isoformat(),
         ])
     ws = _ws(BOOKINGS_TAB, create=True)
     ws.clear()
