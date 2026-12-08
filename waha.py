@@ -5,7 +5,6 @@ import json
 import os
 import re
 import threading
-from urllib.parse import quote
 
 import httpx
 
@@ -27,30 +26,10 @@ def _post(chat, body):
     response = httpx.post(
         os.environ["WAHA_URL"].rstrip("/") + "/api/sendText",
         headers={"X-Api-Key": os.environ["WAHA_API_KEY"]},
-        json={"session": "default", "chatId": chat.removeprefix("waha:"), "text": body, "linkPreview": False},
+        json={"session": "default", "chatId": chat.removeprefix("waha:"), "text": body},
         timeout=15, trust_env=False,
     )
     response.raise_for_status()
-
-
-def _phone(jid):
-    match = re.fullmatch(r"([1-9][0-9]{5,14})(?::[0-9]+)?@(c\.us|s\.whatsapp\.net)", str(jid))
-    return match[1] if match else None
-
-
-def _menu_text(question, options):
-    number = _delivery.number
-    if not number:
-        response = httpx.get(os.environ["WAHA_URL"].rstrip("/") + "/api/sessions/default",
-                             headers={"X-Api-Key": os.environ["WAHA_API_KEY"]}, timeout=10, trust_env=False)
-        response.raise_for_status()
-        number = _phone((response.json().get("me") or {}).get("id"))
-    if not number:
-        return question + "\n\nReply with a choice:\n" + "\n".join(options)
-    lines = [question, "", "Tap a link, then press Send."]
-    for label in options:
-        lines.extend([label, f"https://wa.me/{number}?text={quote(label, safe='')}"])
-    return "\n".join(lines)
 
 
 def queue_text(chat, body):
@@ -64,14 +43,15 @@ def _flush(message_id):
         rows = c.execute("SELECT id, chat, body, poll_choices FROM waha_outbox WHERE message_id=? ORDER BY id",
                          (message_id,)).fetchall()
     for row in rows:
-        choices = json.loads(row["poll_choices"]) if row["poll_choices"] else None
-        body = _menu_text(row["body"], choices) if choices else row["body"]
+        body = row["body"]
+        if row["poll_choices"]:
+            options = json.loads(row["poll_choices"])
+            body += "\n\n" + "\n".join(f"{i}. {label}" for i, label in enumerate(options, 1))
+            with db.tx() as c:
+                c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices) VALUES(?,?)",
+                          (row["chat"], json.dumps(list(options.values()))))
         _post(row["chat"], body)
         with db.tx() as c:
-            if choices:
-                menu = {"options": choices}
-                c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices) VALUES(?, ?)",
-                          (row["chat"], json.dumps(menu)))
             c.execute("DELETE FROM waha_outbox WHERE id=?", (row["id"],))
 
 
@@ -87,23 +67,13 @@ def send_text(chat, body):
 
 
 def send_list(chat, body, button_label, rows):
-    options = {}
-    for row in rows:
-        label = row["title"]
-        if row.get("description"):
-            label += " — " + row["description"]
-        if row["id"].startswith("cx:"):
-            label += " #" + row["id"][3:]
-        options[label] = row["id"]
-    if len(options) < 2:
-        options["Main menu"] = "menu"
-    _queue_choices(chat, body, options)
-
-
-def _queue_choices(chat, body, options):
-    with db.tx() as c:
-        c.execute("INSERT INTO waha_outbox(message_id, chat, body, poll_choices) VALUES(?,?,?,?)",
-                  (_delivery.message_id, chat, body, json.dumps(options)))
+    lines = [body, ""]
+    for i, row in enumerate(rows, 1):
+        detail = row.get("description")
+        label = row["title"] + (f" — {detail}" if detail else "")
+        lines.append(f"{i}. {label}")
+    lines.append("Reply with the option number.")
+    _send(chat, "\n".join(lines), [row["id"] for row in rows])
 
 
 def send_buttons(chat, body, buttons):
@@ -116,14 +86,13 @@ def receive(event, handle):
     msg = event.get("payload") or {}
     if not isinstance(msg, dict) or msg.get("fromMe") is not False:
         return
-    sender, body, mid = msg.get("from"), msg.get("body", ""), msg.get("id")
+    sender, body, mid = msg.get("from"), msg.get("body"), msg.get("id")
     if not isinstance(sender, str) or not re.fullmatch(r"[0-9]+@(c\.us|lid|s\.whatsapp\.net)", sender):
         return
     if not isinstance(body, str) or not isinstance(mid, str) or not mid:
         return
     chat = "waha:" + sender
     body = body.strip()
-    _delivery.number = _phone((event.get("me") or {}).get("id")) or _phone(msg.get("to"))
     with _lock:
         with db.tx() as c:
             menu = c.execute("SELECT choices FROM waha_menus WHERE chat=? AND updated_at > datetime('now','-1 day')",
@@ -139,11 +108,15 @@ def receive(event, handle):
                 handle(chat, "text", "start")
             else:
                 choices = json.loads(menu["choices"])
-                options = choices.get("options", {}) if isinstance(choices, dict) else {}
-                choice = next((value for label, value in options.items() if label.casefold() == body.casefold()), None)
-                if choice:
-                    handle(chat, "reply", choice)
-                elif isinstance(choices, list) and choices and re.fullmatch(r"[0-9]{1,4}", body) and 1 <= int(body) <= len(choices):
+                if isinstance(choices, dict):
+                    # A guest can still have the last menu from the previous UI.
+                    action = next((v for k, v in choices.get("options", {}).items()
+                                   if k.casefold() == body.casefold()), None)
+                    if action:
+                        handle(chat, "reply", action)
+                    else:
+                        handle(chat, "text", body)
+                elif choices and re.fullmatch(r"[0-9]{1,4}", body) and 1 <= int(body) <= len(choices):
                     handle(chat, "reply", choices[int(body) - 1])
                 else:
                     handle(chat, "text", body)

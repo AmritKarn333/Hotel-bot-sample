@@ -120,6 +120,11 @@ def ask(phone, step, data, note=""):
         _sender(phone).send_list(phone, pre + "Which hotel would you like to book?", "Choose hotel", rows)
 
     elif step == "DATE":
+        if data.get("date_mode") == "type":
+            return _sender(phone).send_text(phone, pre + "Type a date, for example tomorrow or 25/12.")
+        if data.get("date_mode") != "calendar":
+            return _sender(phone).send_buttons(phone, pre + "How would you like to choose your check-in date?",
+                                              [("date_mode:type", "Type a date"), ("date_mode:calendar", "Browse calendar")])
         today = config.today()
         last = config.window_end()
         first = max(today, min(last, date.fromisoformat(data.get("calendar", today.isoformat()))))
@@ -333,7 +338,12 @@ def handle(phone: str, kind: str, value: str):
             return ask(phone, "DATE", data)
 
     elif step == "DATE":
+        if kind == "reply" and v in ("date_mode:type", "date_mode:calendar"):
+            data["date_mode"] = v.split(":")[1]
+            _set(phone, step, data)
+            return ask(phone, step, data)
         if kind == "reply" and v.startswith("week:"):
+            data["date_mode"] = "calendar"
             try:
                 page = date.fromisoformat(v[5:])
             except ValueError:

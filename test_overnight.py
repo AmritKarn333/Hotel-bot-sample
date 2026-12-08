@@ -1,7 +1,7 @@
-"""Exercise tap-to-fill navigation and an overnight reservation with a temporary SQLite DB."""
+"""Exercise numbered menu navigation and an overnight reservation with a temporary SQLite DB."""
 import os
 import tempfile
-from urllib.parse import parse_qs, urlsplit
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -32,28 +32,30 @@ def message(body):
         "from": peer, "fromMe": False, "body": body, "id": f"msg-{len(sent)}"}}, flow.handle)
 
 
-def tap(prefix):
-    links = [urlsplit(line) for line in sent[-1].splitlines() if line.startswith("https://wa.me/")]
-    assert links and all(link.path == "/15555550123" for link in links)
-    labels = [parse_qs(link.query)["text"][0] for link in links]
-    message(next(label for label in labels if label.startswith(prefix)))
+def choose(prefix):
+    for number, label in re.findall(r"^(\d+)\. (.+)$", sent[-1], re.MULTILINE):
+        if label.startswith(prefix):
+            message(number)
+            return
+    raise AssertionError(f"Choice missing: {prefix}")
 
 
 day = config.today() + timedelta(days=8)
 tomorrow = day + timedelta(days=1)
 message("hotel demo")
-tap("Book a slot")
-tap("Hotel One")
-tap("Next week")
-tap(flow.fmt_date(day))
-tap("Evening")
-tap("11 PM")
-tap("2 AM (+1d)")
+choose("Book a slot")
+choose("Hotel One")
+choose("Browse calendar")
+choose("Next week")
+choose(flow.fmt_date(day))
+choose("Evening")
+choose("11 PM")
+choose("2 AM (+1d)")
 message("Ada")
 n = len(sent)
 waha.receive({"event": "poll.vote.failed", "session": "default"}, flow.handle)
 assert len(sent) == n
-tap("Yes")
+choose("Yes")
 assert "Booked!" in sent[-1]
 with db.tx() as c:
     row = booking.bookings_on(c, 1, tomorrow)[0]
@@ -71,4 +73,10 @@ assert sheets._day_update(1, tomorrow)["values"][0][0].startswith("4/4\n")
 assert booking.cancel_booking(row["id"], "waha:" + peer)
 assert "Ada" not in sheets._day_update(1, tomorrow)["values"][0][0]
 assert sheets._day_update(1, day)["values"][0][23] == ""
-print("Tap-to-fill calendar, overnight allocation, full-room conflict, cancellation and Sheet cells passed.")
+message("hotel demo")
+choose("Book a slot")
+choose("Hotel One")
+choose("Type a date")
+message("tomorrow")
+assert "Morning" in sent[-1]
+print("Numbered calendar, overnight allocation, full-room conflict, cancellation and Sheet cells passed.")
