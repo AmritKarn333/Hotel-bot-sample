@@ -3,6 +3,12 @@ import hmac
 import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+import re
+
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -160,4 +166,28 @@ async def waha_incoming(request: Request):
     if not isinstance(event, dict):
         raise HTTPException(400, "Invalid event")
     await run_in_threadpool(waha.receive, event, flow.handle)
+    return {"ok": True}
+
+class CalendarSelection(BaseModel):
+    token: str
+    day: date
+
+
+@app.get("/calendar", response_class=HTMLResponse)
+def calendar_page():
+    template = Path(__file__).with_name("calendar.html").read_text(encoding="utf8")
+    return HTMLResponse(template.replace("{{min}}", config.today().isoformat())
+                        .replace("{{max}}", config.window_end().isoformat()),
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                                 "X-Frame-Options": "DENY"})
+
+
+@app.post("/calendar/select")
+def calendar_select(selection: CalendarSelection):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", selection.token):
+        raise HTTPException(410, "Expired link")
+    if not config.today() <= selection.day <= config.window_end():
+        raise HTTPException(422, "Choose a date in the booking window")
+    if not waha.submit_calendar_date(selection.token, selection.day, flow.handle):
+        raise HTTPException(410, "Expired link")
     return {"ok": True}

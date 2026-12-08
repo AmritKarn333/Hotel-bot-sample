@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Choose your check-in date</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5ef;color:#182e29;font:17px/1.5 system-ui,sans-serif}
+main{max-width:30rem;margin:10vh auto;padding:2rem;background:white;border-top:5px solid #276958}
+h1{font:2.1rem Georgia,serif;margin:0 0 1.5rem}label,input,button{display:block;width:100%}
+input,button{margin:.5rem 0 1rem;padding:.8rem;font:inherit;border-radius:.4rem}
+input{background:white;color:inherit;border:1px solid #74857e}button{background:#215c50;color:white;border:0;cursor:pointer}
+button:disabled{opacity:.65}p:empty{display:none}
+</style>
+</head>
+<body><main><h1>Choose your check-in date</h1>
+<form><label for="day">Check-in date</label><input type="date" id="day" required min="{{min}}" max="{{max}}">
+<button>Use this date</button></form><p id="status" role="status" aria-live="polite"></p></main>
+<script>
+const form=document.querySelector('form'), day=document.querySelector('#day'), statusText=document.querySelector('#status');
+const token=location.hash.slice(1);
+if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+  form.hidden=true;
+  statusText.textContent='Open the calendar link from your booking chat.';
+}
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  form.querySelector('button').disabled=true;
+  try {
+    const response=await fetch('/calendar/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,day:day.value})});
+    if(response.ok){form.hidden=true;statusText.textContent='Return to WhatsApp for the next booking question.';}
+    else if(response.status===410){form.hidden=true;statusText.textContent='This link has expired or was already used. Return to WhatsApp to continue.';}
+    else if(response.status===422){statusText.textContent='Choose a date within the booking window.';}
+    else{throw new Error();}
+  } catch {statusText.textContent='Could not reach the booking service. Please try again.';}
+  form.querySelector('button').disabled=false;
+});
+</script></body></html>

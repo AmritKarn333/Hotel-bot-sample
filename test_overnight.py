@@ -7,6 +7,9 @@ from pathlib import Path
 
 os.environ.update(DB_PATH=str(Path(tempfile.mkdtemp()) / "demo.db"), SHEET_ID="", OWNER_PHONE="")
 
+from fastapi.testclient import TestClient
+from main import app
+
 import booking
 import config
 import db
@@ -45,9 +48,15 @@ tomorrow = day + timedelta(days=1)
 message("hotel demo")
 choose("Book a slot")
 choose("Hotel One")
+config.CALENDAR_URL = "https://booking.example/calendar"
 choose("Browse calendar")
-choose("Next week")
-choose(flow.fmt_date(day))
+token = re.search(r"/calendar#([A-Za-z0-9_-]+)", sent[-1])[1]
+client = TestClient(app)
+assert client.get("/calendar").status_code == 200
+assert client.post("/calendar/select", json={"day": "2000-01-01", "token": token}).status_code == 422
+selection = {"day": day.isoformat(), "token": token}
+assert client.post("/calendar/select", json=selection).status_code == 200
+assert client.post("/calendar/select", json=selection).status_code == 410
 choose("Evening")
 choose("11 PM")
 choose("2 AM (+1d)")

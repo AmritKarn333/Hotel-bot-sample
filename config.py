@@ -47,3 +47,7 @@ def window_end(t: date | None = None) -> date:
     y = t.year + m // 12
     m = m % 12 + 1
     return date(y, m, 1) - timedelta(days=1)
+
+# Railway supplies the public hostname. Local installations may supply the full page URL.
+_public_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN")
+CALENDAR_URL = os.getenv("CALENDAR_URL") or (f"https://{_public_domain}/calendar" if _public_domain else "")

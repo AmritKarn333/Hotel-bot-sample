@@ -4,7 +4,10 @@ Steps: HOTEL -> DATE -> PERIOD -> START -> END -> NAME -> CONFIRM
 The guest picks the hotel and date, then a time-of-day block (keeps every list under
 WhatsApp's 10-row limit), then "from" and "to" hours, then gives a name and confirms.
 """
+import hashlib
 import json
+import secrets
+import time
 import logging
 import re
 from datetime import date, timedelta
@@ -125,6 +128,13 @@ def ask(phone, step, data, note=""):
         if data.get("date_mode") != "calendar":
             return _sender(phone).send_buttons(phone, pre + "How would you like to choose your check-in date?",
                                               [("date_mode:type", "Type a date"), ("date_mode:calendar", "Browse calendar")])
+        if phone.startswith("waha:") and config.CALENDAR_URL:
+            token = secrets.token_urlsafe(32)
+            data["calendar_key"] = hashlib.sha256(token.encode()).hexdigest()
+            data["calendar_expires"] = int(time.time()) + 1800
+            _set(phone, step, data)
+            return waha.send_text(phone, pre + "Choose your check-in date here (valid for 30 minutes):\n"
+                                  + config.CALENDAR_URL + "#" + token + "\nOr type a date in this chat.")
         today = config.today()
         last = config.window_end()
         first = max(today, min(last, date.fromisoformat(data.get("calendar", today.isoformat()))))

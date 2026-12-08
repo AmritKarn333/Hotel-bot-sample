@@ -5,6 +5,7 @@ import json
 import os
 import re
 import threading
+import time
 
 import httpx
 
@@ -121,3 +122,24 @@ def receive(event, handle):
                 else:
                     handle(chat, "text", body)
         _flush(message_id)
+
+def submit_calendar_date(token, day, handle):
+    key = hashlib.sha256(token.encode()).hexdigest()
+    message_id = "calendar:" + key
+    with _lock:
+        with db.tx() as c:
+            retry = c.execute("SELECT 1 FROM waha_outbox WHERE message_id=?", (message_id,)).fetchone()
+            row = c.execute(
+                """SELECT phone FROM sessions WHERE step='DATE' AND phone LIKE 'waha:%'
+                   AND json_extract(data, '$.calendar_key')=?
+                   AND json_extract(data, '$.calendar_expires')>=?
+                   AND json_extract(data, '$.date_mode')='calendar'""", (key, int(time.time()))).fetchone()
+        if retry:
+            _flush(message_id)
+            return True
+        if not row:
+            return False
+        _delivery.message_id = message_id
+        handle(row["phone"], "reply", "date:" + day.isoformat())
+        _flush(message_id)
+        return True
