@@ -44,6 +44,18 @@ CREATE TABLE IF NOT EXISTS seen_messages (
     id TEXT PRIMARY KEY,
     ts TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS waha_outbox (
+    id INTEGER PRIMARY KEY,
+    message_id TEXT NOT NULL,
+    chat TEXT NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_waha_outbox_message ON waha_outbox(message_id);
+CREATE TABLE IF NOT EXISTS waha_menus (
+    chat TEXT PRIMARY KEY,
+    choices TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT

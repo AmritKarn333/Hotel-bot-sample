@@ -14,6 +14,8 @@ import flow
 import sheets
 import telegram
 import whatsapp
+import waha
+from starlette.concurrency import run_in_threadpool
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -143,4 +145,19 @@ def telegram_incoming(update: dict, request: Request):
         flow.handle(guest, "text", "start" if value.split()[:1] == ["/start"] else value)
     else:
         telegram.send_text(guest, "Send /start to open the booking menu.")
+    return {"ok": True}
+
+
+@app.post("/waha/webhook")
+async def waha_incoming(request: Request):
+    raw = await request.body()
+    if not waha.valid_signature(raw, request.headers.get("X-Webhook-Hmac", "")):
+        raise HTTPException(403, "Bad webhook signature")
+    try:
+        event = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON")
+    if not isinstance(event, dict):
+        raise HTTPException(400, "Invalid event")
+    await run_in_threadpool(waha.receive, event, flow.handle)
     return {"ok": True}

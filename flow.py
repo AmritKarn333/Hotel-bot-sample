@@ -15,9 +15,12 @@ import db
 import sheets
 import telegram
 import whatsapp
+import waha
 
 
 def _sender(phone):
+    if phone.startswith('waha:'):
+        return waha
     return telegram if phone.startswith('tg:') else whatsapp
 
 log = logging.getLogger("flow")
@@ -236,6 +239,9 @@ def _alert_owner(phone, text):
     if phone.startswith('tg:'):
         if config.TELEGRAM_OWNER_CHAT_ID:
             telegram.send_text('tg:' + config.TELEGRAM_OWNER_CHAT_ID, text)
+    elif phone.startswith('waha:'):
+        if config.OWNER_PHONE:
+            waha.queue_text(config.OWNER_PHONE + '@c.us', text)
     elif config.OWNER_PHONE:
         whatsapp.send_text(config.OWNER_PHONE, text)
 
