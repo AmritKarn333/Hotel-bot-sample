@@ -20,6 +20,8 @@ The Railway app starts with `python seed.py && uvicorn main:app --host 0.0.0.0 -
 
 ## 3. Commit inventory and preserve history
 
+For the table relationships, transaction boundaries and a query for the 2 PM room chart, see the [database logic guide](06-database-logic.md).
+
 [booking.py](../booking.py) owns capacity, room placement and cancellation. It treats rooms within a hotel as interchangeable. The guest's 09:00–12:00 selection becomes integer start and end hours 9 and 12. The write transaction checks those hours again before reserving a room. A repack may change another booking's room while preserving its hotel, date and hours. The guest gets a booking reference and the configured owner gets the room details.
 
 [db.py](../db.py) defines the schema and transaction helper. The process lock serializes local transactions. SQLite's immediate transaction protects each capacity check and write as one operation.
