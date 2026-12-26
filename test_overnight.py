@@ -27,6 +27,16 @@ def capture(chat, body):
     sent.append(body)
 
 
+images = []
+
+
+def capture_image(chat, caption, filename):
+    assert (Path(__file__).parent / "images" / filename).read_bytes().startswith(bytes.fromhex("ffd8"))
+    images.append(filename)
+    capture(chat, caption)
+
+
+waha._post_image = capture_image
 waha._post = capture
 
 
@@ -45,10 +55,11 @@ def choose(prefix):
 
 day = config.today() + timedelta(days=8)
 tomorrow = day + timedelta(days=1)
-message("hotel demo")
-choose("Book a slot")
 config.CALENDAR_URL = "https://booking.example/calendar"
-choose("Browse calendar")
+message("Hi")
+assert images == ["logo.jpg"]
+choose("Book a slot")
+assert "📅 Please click" in sent[-1]
 token = re.search(r"/calendar#([A-Za-z0-9_-]+)", sent[-1])[1]
 client = TestClient(app)
 assert client.get("/calendar").status_code == 200
@@ -62,6 +73,7 @@ assert client.post("/calendar/select", json=dict(selection, checkout=day.isoform
 assert client.post("/calendar/select", json=dict(selection, checkout=(day+timedelta(days=7)).isoformat(), end=23, start=22)).status_code == 409
 assert client.post("/calendar/select", json=selection).json() == {"ok": True, "chat_url": "https://wa.me/15555550123"}
 assert client.post("/calendar/select", json=selection).status_code == 410
+assert images[1:] == ["hotel-one.jpg", "hotel-two.jpg", "hotel-three.jpg"]
 assert "Hotel Two" in sent[-1] and "₹250/hour" in sent[-1]
 choose("Hotel One")
 assert "What name" in sent[-1]
@@ -90,7 +102,6 @@ assert "Ada" not in sheets._day_update(1, tomorrow)["values"][0][0]
 assert sheets._day_update(1, day)["values"][0][23] == ""
 message("hotel demo")
 choose("Book a slot")
-choose("Type a date")
 message("tomorrow")
 assert "Morning" in sent[-1]
 print("Numbered calendar, overnight allocation, full-room conflict, cancellation and Sheet cells passed.")

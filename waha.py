@@ -1,4 +1,7 @@
 """WAHA personal demo transport. Only direct chats that request the demo participate."""
+import base64
+import logging
+from pathlib import Path
 import hashlib
 import hmac
 import json
@@ -33,6 +36,35 @@ def _post(chat, body):
     response.raise_for_status()
 
 
+ROOM_IMAGES = {"Hotel One": "hotel-one.jpg", "Hotel Two": "hotel-two.jpg", "Hotel Three": "hotel-three.jpg"}
+
+
+def _post_image(chat, caption, filename):
+    content = (Path(__file__).parent / "images" / filename).read_bytes()
+    response = httpx.post(
+        os.environ["WAHA_URL"].rstrip("/") + "/api/sendImage",
+        headers={"X-Api-Key": os.environ["WAHA_API_KEY"]},
+        json={"session": "default", "chatId": chat.removeprefix("waha:"), "caption": caption,
+              "file": {"filename": filename, "mimetype": "image/jpeg",
+                       "data": base64.b64encode(content).decode("ascii")}},
+        timeout=20, trust_env=False,
+    )
+    response.raise_for_status()
+
+
+def _queue_menu(c, message_id, chat, body, rows):
+    for row in rows:
+        if row["id"].startswith("h:") and row["title"] in ROOM_IMAGES:
+            caption = row["title"] + " · " + row["description"]
+            c.execute("INSERT INTO waha_outbox(message_id,chat,body,image) VALUES(?,?,?,?)",
+                      (message_id, chat, caption, ROOM_IMAGES[row["title"]]))
+    message, choices = numbered_menu(body, rows)
+    logo = "logo.jpg" if choices == ["book", "mine"] else None
+    c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices) VALUES(?,?)", (chat, json.dumps(choices)))
+    c.execute("INSERT INTO waha_outbox(message_id,chat,body,image) VALUES(?,?,?,?)",
+              (message_id, chat, message, logo))
+
+
 def queue_text(chat, body):
     with db.tx() as c:
         c.execute("INSERT INTO waha_outbox(message_id, chat, body) VALUES(?, ?, ?)",
@@ -41,7 +73,7 @@ def queue_text(chat, body):
 
 def _flush(message_id):
     with db.tx() as c:
-        rows = c.execute("SELECT id, chat, body, poll_choices FROM waha_outbox WHERE message_id=? ORDER BY id",
+        rows = c.execute("SELECT id, chat, body, poll_choices, image FROM waha_outbox WHERE message_id=? ORDER BY id",
                          (message_id,)).fetchall()
     for row in rows:
         body = row["body"]
@@ -51,7 +83,15 @@ def _flush(message_id):
             with db.tx() as c:
                 c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices) VALUES(?,?)",
                           (row["chat"], json.dumps(list(options.values()))))
-        _post(row["chat"], body)
+        if row["image"]:
+            try:
+                _post_image(row["chat"], body, row["image"])
+            except (httpx.HTTPError, OSError):
+                logging.getLogger(__name__).warning("Could not send %s", row["image"])
+                if row["image"] == "logo.jpg":
+                    _post(row["chat"], body)
+        else:
+            _post(row["chat"], body)
         with db.tx() as c:
             c.execute("DELETE FROM waha_outbox WHERE id=?", (row["id"],))
 
@@ -78,7 +118,8 @@ def numbered_menu(body, rows):
 
 
 def send_list(chat, body, button_label, rows):
-    _send(chat, *numbered_menu(body, rows))
+    with db.tx() as c:
+        _queue_menu(c, _delivery.message_id, chat, body, rows)
 
 
 def send_buttons(chat, body, buttons):
@@ -121,7 +162,7 @@ def receive(event, handle):
         with db.tx() as c:
             menu = c.execute("SELECT choices FROM waha_menus WHERE chat=? AND updated_at > datetime('now','-1 day')",
                              (chat,)).fetchone()
-            start = body.casefold() == "hotel demo"
+            start = body.casefold() in {"hi", "hotel demo"}
             if not start and not menu:
                 return
             number = _account_number((event.get("me") or {}).get("id")) or _account_number(msg.get("to"))
@@ -168,14 +209,11 @@ def submit_calendar_stay(token, day, start, end, hotel_options, prompt):
                 hotels = hotel_options(c, day, start, end)
                 if not hotels:
                     return "unavailable"
-                message, choices = numbered_menu(prompt, hotels)
                 data.update(date=day.isoformat(), start=start, end=end)
                 data.pop("calendar_key", None)
                 c.execute("UPDATE sessions SET step='HOTEL',data=?,updated_at=datetime('now') WHERE phone=?",
                           (json.dumps(data), row["phone"]))
-                c.execute("INSERT OR REPLACE INTO waha_menus(chat,choices) VALUES(?, ?)", (row["phone"], json.dumps(choices)))
-                c.execute("INSERT INTO waha_outbox(message_id,chat,body) VALUES(?,?,?)",
-                          (message_id, row["phone"], message))
+                _queue_menu(c, message_id, row["phone"], prompt, hotels)
             elif not c.execute("SELECT 1 FROM waha_outbox WHERE message_id=?", (message_id,)).fetchone():
                 return "expired"
         _flush(message_id)

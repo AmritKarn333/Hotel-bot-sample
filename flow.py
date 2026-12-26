@@ -180,6 +180,8 @@ def ask(phone, step, data, note=""):
     elif step == "DATE":
         if data.get("date_mode") == "type":
             return _sender(phone).send_text(phone, pre + "Type a date, for example tomorrow or 25/12.")
+        if phone.startswith("waha:") and config.CALENDAR_URL:
+            data["date_mode"] = "calendar"
         if data.get("date_mode") != "calendar":
             return _sender(phone).send_buttons(phone, pre + "How would you like to choose your check-in date?",
                                               [("date_mode:type", "Type a date"), ("date_mode:calendar", "Browse calendar")])
@@ -188,8 +190,8 @@ def ask(phone, step, data, note=""):
             data["calendar_key"] = hashlib.sha256(token.encode()).hexdigest()
             data["calendar_expires"] = int(time.time()) + 1800
             _set(phone, step, data)
-            return waha.send_text(phone, pre + "Choose your check-in and checkout dates and times here (valid for 30 minutes):\n"
-                                  + config.CALENDAR_URL + "#" + token + "\nOr type a date in this chat.")
+            return waha.send_text(phone, pre + "📅 Please click on this link to enter your date and time.\n"
+                                  + config.CALENDAR_URL + "#" + token + "\nThe link expires in 30 minutes. You can also type a date here.")
         today = config.today()
         last = config.window_end()
         first = max(today, min(last, date.fromisoformat(data.get("calendar", today.isoformat()))))
