@@ -353,6 +353,24 @@ def finalize(phone, data):
     sheets.sync_async(data["hotel_id"], res["dates"])
 
 
+WRONG_REPLY = "Wrong reply. Please adhere to official options."
+
+
+def invalid_reply(phone, step, data):
+    if phone.startswith("waha:"):
+        waha.queue_text(phone, WRONG_REPLY)
+        # Recheck inventory and refresh expired calendar links before resending.
+        if step == "HOTEL" or (step == "DATE" and data.get("calendar_expires", 0) <= time.time()):
+            return ask(phone, step, data)
+        if waha.repeat_prompt(phone):
+            return
+    else:
+        _sender(phone).send_text(phone, WRONG_REPLY)
+    if step:
+        return ask(phone, step, data)
+    return show_menu(phone)
+
+
 # ---------- main entry ----------
 def handle(phone: str, kind: str, value: str):
     """kind: 'text' for typed messages, 'reply' for list/button taps (value = the id)."""
@@ -390,10 +408,10 @@ def handle(phone: str, kind: str, value: str):
             if low == "book":
                 return start_booking(phone)
     except ValueError:
-        return show_menu(phone)
+        return invalid_reply(phone, step, data)
 
     if not step:
-        return show_menu(phone)
+        return invalid_reply(phone, step, data)
 
     if step == "HOTEL" and kind == "reply" and v.startswith("h:"):
         if not all(key in data for key in ("date", "start", "end")):
@@ -428,12 +446,8 @@ def handle(phone: str, kind: str, value: str):
                 d = None
         else:
             d = parse_date(v, config.today())
-        if d is None:
-            return ask(phone, "DATE", data, "Sorry, I couldn't read that date.")
-        if d < config.today():
-            return ask(phone, "DATE", data, "That date has already passed.")
-        if d > config.window_end():
-            return ask(phone, "DATE", data, "That date is too far ahead.")
+        if d is None or not config.today() <= d <= config.window_end():
+            return invalid_reply(phone, step, data)
         data["date"] = d.isoformat()
         _set(phone, "PERIOD", data)
         return ask(phone, "PERIOD", data)
@@ -465,8 +479,8 @@ def handle(phone: str, kind: str, value: str):
         return ask(phone, "END", data, "That end time is no longer available.")
 
     elif step == "NAME" and kind == "text":
-        if len(v) < 2:
-            return ask(phone, "NAME", data, "Please type your name.")
+        if not 2 <= len(v) <= 60 or not any(char.isalpha() for char in v):
+            return invalid_reply(phone, step, data)
         data["name"] = v[:60]
         _set(phone, "CONFIRM", data)
         return ask(phone, "CONFIRM", data)
@@ -474,4 +488,4 @@ def handle(phone: str, kind: str, value: str):
     elif step == "CONFIRM" and kind == "reply" and v == "ok":
         return finalize(phone, data)
 
-    return ask(phone, step, data, "Sorry, I didn't get that. Please use the options below.")
+    return invalid_reply(phone, step, data)

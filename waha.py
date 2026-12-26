@@ -60,7 +60,8 @@ def _queue_menu(c, message_id, chat, body, rows):
                       (message_id, chat, caption, ROOM_IMAGES[row["title"]]))
     message, choices = numbered_menu(body, rows)
     logo = "logo.jpg" if choices == ["book", "mine"] else None
-    c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices) VALUES(?,?)", (chat, json.dumps(choices)))
+    c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices, prompt) VALUES(?,?,?)",
+              (chat, json.dumps(choices), json.dumps({"body": body, "rows": rows})))
     c.execute("INSERT INTO waha_outbox(message_id,chat,body,image) VALUES(?,?,?,?)",
               (message_id, chat, message, logo))
 
@@ -96,15 +97,26 @@ def _flush(message_id):
             c.execute("DELETE FROM waha_outbox WHERE id=?", (row["id"],))
 
 
-def _send(chat, body, choices):
-    with db.tx() as c:
-        c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices) VALUES(?, ?)",
-                  (chat, json.dumps(choices)))
-    queue_text(chat, body)
-
-
 def send_text(chat, body):
-    _send(chat, body, [])
+    with db.tx() as c:
+        c.execute("INSERT OR REPLACE INTO waha_menus(chat, choices, prompt) VALUES(?, '[]', ?)",
+                  (chat, json.dumps({"body": body})))
+        c.execute("INSERT INTO waha_outbox(message_id,chat,body) VALUES(?,?,?)",
+                  (_delivery.message_id, chat, body))
+
+
+def repeat_prompt(chat):
+    with db.tx() as c:
+        row = c.execute("SELECT prompt FROM waha_menus WHERE chat=?", (chat,)).fetchone()
+        if not row or not row["prompt"]:
+            return False
+        prompt = json.loads(row["prompt"])
+        if "rows" in prompt:
+            _queue_menu(c, _delivery.message_id, chat, prompt["body"], prompt["rows"])
+        else:
+            c.execute("INSERT INTO waha_outbox(message_id,chat,body) VALUES(?,?,?)",
+                      (_delivery.message_id, chat, prompt["body"]))
+    return True
 
 
 def numbered_menu(body, rows):
@@ -154,7 +166,9 @@ def receive(event, handle):
     sender, body, mid = msg.get("from"), msg.get("body"), msg.get("id")
     if not isinstance(sender, str) or not re.fullmatch(r"[0-9]+@(c\.us|lid|s\.whatsapp\.net)", sender):
         return
-    if not isinstance(body, str) or not isinstance(mid, str) or not mid:
+    if not isinstance(body, str) or msg.get("hasMedia"):
+        body = ""
+    if not isinstance(mid, str) or not mid:
         return
     chat = "waha:" + sender
     body = body.strip()

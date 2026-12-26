@@ -45,6 +45,13 @@ def message(body):
         "from": peer, "fromMe": False, "body": body, "id": f"msg-{len(sent)}"}}, flow.handle)
 
 
+def check_repeat(body, count=1):
+    previous = sent[-count:]
+    before = len(sent)
+    message(body)
+    assert sent[before:] == [flow.WRONG_REPLY, *previous], sent[before:]
+
+
 def choose(prefix):
     for number, label in re.findall(r"^(\d+)\. (.+)$", sent[-1], re.MULTILINE):
         if label.startswith(prefix):
@@ -58,8 +65,10 @@ tomorrow = day + timedelta(days=1)
 config.CALENDAR_URL = "https://booking.example/calendar"
 message("Hi")
 assert images == ["logo.jpg"]
+check_repeat("99")
 choose("Book a slot")
 assert "📅 Please click" in sent[-1]
+check_repeat("31/02")
 token = re.search(r"/calendar#([A-Za-z0-9_-]+)", sent[-1])[1]
 client = TestClient(app)
 assert client.get("/calendar").status_code == 200
@@ -73,15 +82,18 @@ assert client.post("/calendar/select", json=dict(selection, checkout=day.isoform
 assert client.post("/calendar/select", json=dict(selection, checkout=(day+timedelta(days=7)).isoformat(), end=23, start=22)).status_code == 409
 assert client.post("/calendar/select", json=selection).json() == {"ok": True, "chat_url": "https://wa.me/15555550123"}
 assert client.post("/calendar/select", json=selection).status_code == 410
-assert images[1:] == ["hotel-one.jpg", "hotel-two.jpg", "hotel-three.jpg"]
+assert images[-3:] == ["hotel-one.jpg", "hotel-two.jpg", "hotel-three.jpg"]
 assert "Hotel Two" in sent[-1] and "₹250/hour" in sent[-1]
+check_repeat("wrong", 4)
 choose("Hotel One")
 assert "What name" in sent[-1]
+check_repeat("123")
 message("Ada")
 assert "3 hours × ₹200/hour = ₹600" in sent[-1]
 n = len(sent)
 waha.receive({"event": "poll.vote.failed", "session": "default"}, flow.handle)
 assert len(sent) == n
+check_repeat("9")
 choose("Yes")
 assert "Booked!" in sent[-1] and "₹600" in sent[-1]
 with db.tx() as c:
